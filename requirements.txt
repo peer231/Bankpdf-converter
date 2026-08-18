@@ -1,0 +1,10 @@
+streamlit
+pandas
+pdfplumber
+camelot-py
+openpyxl
+PyPDF2
+tabula-py
+PyMuPDF
+pytesseract
+Pillow
