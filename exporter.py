@@ -13,6 +13,13 @@ from openpyxl.styles import (
 )
 
 from openpyxl.utils import get_column_letter
+import shutil
+import pytesseract
+
+tesseract_path = shutil.which("tesseract")
+
+if tesseract_path:
+    pytesseract.pytesseract.tesseract_cmd = tesseract_path
 
 
 # ============================================================
