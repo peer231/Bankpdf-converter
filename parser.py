@@ -5,20 +5,15 @@ import fitz
 import pandas as pd
 import pytesseract
 from PIL import Image
-import shutil
-
-tesseract_path = shutil.which("tesseract")
-
-if tesseract_path:
-    pytesseract.pytesseract.tesseract_cmd = tesseract_path
 
 
 # ============================================================
 # TESSERACT CONFIGURATION
 # ============================================================
 
-
-
+pytesseract.pytesseract.tesseract_cmd = (
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+)
 
 
 # ============================================================
@@ -26,6 +21,7 @@ if tesseract_path:
 # ============================================================
 
 TRANSACTION_TYPES = [
+
     "Money Transfer",
     "Raast Payment",
     "Bank Transfer",
@@ -34,64 +30,78 @@ TRANSACTION_TYPES = [
     "Bill Payment",
     "Bundles",
     "Insurance",
+
 ]
 
 
 # ============================================================
 # DATE PATTERN
-#
-# Supports:
-# Aug 4, 2026
-# Aug4,2026
-# Aug 4,2026
-# Aug-4-2026
 # ============================================================
 
 DATE_PATTERN = re.compile(
-    r"""
-    ['"`]?
-    ([A-Za-z]{3,9})
-    \s*
-    (\d{1,2})
-    \s*
-    [,./-]
-    \s*
-    (\d{4})
-    """,
-    re.IGNORECASE | re.VERBOSE
+    r"['‘`\"]?"
+    r"([A-Za-z]{3})"
+    r"\s*"
+    r"(\d{1,2})"
+    r"\s*[,./-]\s*"
+    r"(\d{4})",
+    re.IGNORECASE
 )
 
 
 # ============================================================
 # MONEY PATTERN
-#
-# Examples:
-# 6,400.00
-# 6400.00
-# (6,400.00)
 # ============================================================
 
 MONEY_PATTERN = re.compile(
-    r"""
-    \(?
-    \d[\d,]*\.\d{2}
-    \)?
-    """,
-    re.VERBOSE
+    r"\(?"
+    r"\d[\d,]*\.\d{2}"
+    r"\)?"
 )
 
 
 # ============================================================
-# TRANSACTION ID
+# PDF -> OCR TEXT
 # ============================================================
 
-TRANSACTION_ID_PATTERN = re.compile(
-    r"\b\d{8,15}\b"
-)
+def pdf_to_text(uploaded_file):
+
+    pdf_bytes = uploaded_file.getvalue()
+
+    document = fitz.open(
+        stream=pdf_bytes,
+        filetype="pdf"
+    )
+
+    pages_text = []
+
+    for page in document:
+
+        pix = page.get_pixmap(
+            matrix=fitz.Matrix(2.5, 2.5),
+            alpha=False
+        )
+
+        image = Image.open(
+            io.BytesIO(
+                pix.tobytes("png")
+            )
+        )
+
+        text = pytesseract.image_to_string(
+            image,
+            config="--psm 6"
+        )
+
+        pages_text.append(text)
+
+    document.close()
+
+    return "\n".join(pages_text)
 
 
 # ============================================================
-# NORMALIZE TEXT
+# NORMALIZE OCR LINE
 # ============================================================
 
 def normalize_line(line):
@@ -99,9 +109,11 @@ def normalize_line(line):
     if not line:
         return ""
 
-    line = line.replace("\t", " ")
+    line = line.replace(
+        "\t",
+        " "
+    )
 
-    # OCR sometimes creates multiple spaces
     line = re.sub(
         r"\s+",
         " ",
@@ -122,6 +134,7 @@ def find_transaction_type(line):
     for transaction_type in TRANSACTION_TYPES:
 
         if transaction_type.lower() in lower_line:
+
             return transaction_type
 
     return None
@@ -134,13 +147,46 @@ def find_transaction_type(line):
 def clean_money(value):
 
     if not value:
+
         return ""
 
-    value = value.replace(",", "")
-    value = value.replace("(", "")
-    value = value.replace(")", "")
+    return (
+        value
+        .replace(",", "")
+        .replace("(", "")
+        .replace(")", "")
+        .strip()
+    )
 
-    return value.strip()
+
+# ============================================================
+# EXTRACT TRANSACTION ID
+# ============================================================
+
+def extract_transaction_id(text):
+
+    numbers = re.findall(
+        r"\b\d{8,15}\b",
+        text
+    )
+
+    if numbers:
+
+        return numbers[0]
+
+    return ""
+
+
+# ============================================================
+# REMOVE MONEY FROM TEXT
+# ============================================================
+
+def remove_money(text):
+
+    return MONEY_PATTERN.sub(
+        "",
+        text
+    )
 
 
 # ============================================================
@@ -149,252 +195,46 @@ def clean_money(value):
 
 def clean_description(text):
 
-    if not text:
-        return ""
-
-    # Remove money values
-    text = MONEY_PATTERN.sub(
-        "",
+    text = remove_money(
         text
     )
 
-    # Remove transaction IDs
-    text = TRANSACTION_ID_PATTERN.sub(
-        "",
-        text
-    )
-
-    # Remove unnecessary symbols
-    text = re.sub(
-        r"[\|\[\]\{\}]",
-        " ",
-        text
-    )
-
-    # Normalize spaces
     text = re.sub(
         r"\s+",
         " ",
         text
     )
 
-    return text.strip(
-        " -:.,"
+    text = text.strip(
+        " -:."
     )
+
+    return text.strip()
 
 
 # ============================================================
-# EXTRACT OCR TEXT FROM PDF
+# PARSE MONEY VALUES
 # ============================================================
 
-def pdf_to_text(uploaded_file):
+def parse_money_values(text):
 
-    pdf_bytes = uploaded_file.getvalue()
-
-    document = fitz.open(
-        stream=pdf_bytes,
-        filetype="pdf"
+    values = MONEY_PATTERN.findall(
+        text
     )
 
-    pages_text = []
+    cleaned_values = [
 
-    for page in document:
+        clean_money(value)
 
-        # Higher resolution gives OCR better accuracy
-        pix = page.get_pixmap(
-            matrix=fitz.Matrix(3, 3),
-            alpha=False
-        )
+        for value in values
 
-        image = Image.open(
-            io.BytesIO(
-                pix.tobytes("png")
-            )
-        )
+    ]
 
-        # OCR
-        text = pytesseract.image_to_string(
-            image,
-            config="--psm 6"
-        )
-
-        pages_text.append(
-            text
-        )
-
-    document.close()
-
-    return "\n".join(
-        pages_text
-    )
+    return values, cleaned_values
 
 
 # ============================================================
-# PARSE TRANSACTION HEADER
-# ============================================================
-
-def parse_transaction_header(line):
-
-    date_match = DATE_PATTERN.search(
-        line
-    )
-
-    if not date_match:
-        return None
-
-    transaction_type = find_transaction_type(
-        line
-    )
-
-    if not transaction_type:
-        return None
-
-    # --------------------------------------------------------
-    # DATE
-    # --------------------------------------------------------
-
-    month = date_match.group(1).title()
-    day = date_match.group(2)
-    year = date_match.group(3)
-
-    date = (
-        f"{day} "
-        f"{month} "
-        f"{year}"
-    )
-
-    # --------------------------------------------------------
-    # Remove date from line
-    # --------------------------------------------------------
-
-    remaining = line[
-        date_match.end():
-    ].strip()
-
-    # --------------------------------------------------------
-    # Remove transaction type
-    # --------------------------------------------------------
-
-    remaining = re.sub(
-        re.escape(transaction_type),
-        "",
-        remaining,
-        count=1,
-        flags=re.IGNORECASE
-    )
-
-    remaining = remaining.strip(
-        " -:"
-    )
-
-    # --------------------------------------------------------
-    # Find money values
-    # --------------------------------------------------------
-
-    money_values = MONEY_PATTERN.findall(
-        remaining
-    )
-
-    amount = ""
-    balance_after = ""
-
-    # --------------------------------------------------------
-    # Extract values
-    # --------------------------------------------------------
-
-    if len(money_values) >= 3:
-
-        # Transaction amount is normally
-        # the parenthesized value
-
-        parenthesized = [
-            value
-            for value in money_values
-            if "(" in value
-        ]
-
-        if parenthesized:
-
-            amount = clean_money(
-                parenthesized[0]
-            )
-
-        else:
-
-            amount = clean_money(
-                money_values[-2]
-            )
-
-        balance_after = clean_money(
-            money_values[-1]
-        )
-
-    elif len(money_values) == 2:
-
-        parenthesized = [
-            value
-            for value in money_values
-            if "(" in value
-        ]
-
-        if parenthesized:
-
-            amount = clean_money(
-                parenthesized[0]
-            )
-
-        else:
-
-            amount = clean_money(
-                money_values[0]
-            )
-
-        balance_after = clean_money(
-            money_values[-1]
-        )
-
-    elif len(money_values) == 1:
-
-        amount = clean_money(
-            money_values[0]
-        )
-
-    # --------------------------------------------------------
-    # Description
-    # --------------------------------------------------------
-
-    description = clean_description(
-        remaining
-    )
-
-    # --------------------------------------------------------
-    # Create transaction
-    # --------------------------------------------------------
-
-    return {
-
-        "Date": date,
-
-        "Transaction Type":
-            transaction_type,
-
-        "Description":
-            description,
-
-        "Amount":
-            amount,
-
-        "Balance After":
-            balance_after,
-
-        "Transaction ID":
-            ""
-
-    }
-
-
-# ============================================================
-# PARSE EASYPAISA TRANSACTIONS
+# PARSE EASYPaisa TRANSACTIONS
 # ============================================================
 
 def parse_easypaisa_transactions(text):
@@ -405,6 +245,74 @@ def parse_easypaisa_transactions(text):
 
     current = None
 
+    extra_lines = []
+
+
+    # ========================================================
+    # SAVE CURRENT TRANSACTION
+    # ========================================================
+
+    def save_current():
+
+        nonlocal current
+        nonlocal extra_lines
+
+        if current is None:
+
+            return
+
+        # ----------------------------------------------------
+        # Additional OCR data
+        # ----------------------------------------------------
+
+        additional_data = []
+
+        for item in extra_lines:
+
+            item = normalize_line(
+                item
+            )
+
+            if not item:
+                continue
+
+            # Don't duplicate transaction ID
+            transaction_id = current.get(
+                "Transaction ID",
+                ""
+            )
+
+            if (
+                transaction_id
+                and transaction_id in item
+            ):
+                continue
+
+            additional_data.append(
+                item
+            )
+
+
+        current[
+            "Additional Data"
+        ] = " | ".join(
+            additional_data
+        )
+
+
+        records.append(
+            current
+        )
+
+
+        current = None
+        extra_lines = []
+
+
+    # ========================================================
+    # PROCESS OCR LINES
+    # ========================================================
+
     for raw_line in lines:
 
         line = normalize_line(
@@ -412,163 +320,303 @@ def parse_easypaisa_transactions(text):
         )
 
         if not line:
+
             continue
+
 
         upper_line = line.upper()
 
 
         # ====================================================
-        # IGNORE HEADERS
+        # IGNORE COMMON HEADERS
         # ====================================================
 
         ignored_headers = [
 
             "STATEMENT OF ACCOUNT",
-
             "ACCOUNT HOLDER NAME",
-
             "ACCOUNT NUMBER",
-
-            "IBAN",
-
-            "CURRENCY",
-
             "DATE ISSUED",
-
             "THIS IS A SYSTEM GENERATED",
-
+            "CURRENCY",
         ]
+
 
         if any(
             header in upper_line
             for header in ignored_headers
         ):
+
             continue
 
 
         if line.lower().startswith(
             "from:"
         ):
+
             continue
 
 
         # ====================================================
-        # CHECK IF NEW TRANSACTION
+        # FIND DATE
         # ====================================================
 
-        transaction = parse_transaction_header(
+        date_match = DATE_PATTERN.search(
             line
         )
 
 
-        if transaction is not None:
+        # ====================================================
+        # FIND TRANSACTION TYPE
+        # ====================================================
+
+        transaction_type = find_transaction_type(
+            line
+        )
+
+
+        # ====================================================
+        # NEW TRANSACTION
+        #
+        # We use DATE + TRANSACTION TYPE
+        # as the transaction boundary.
+        # ====================================================
+
+        if date_match and transaction_type:
 
             # Save previous transaction
-            if current is not None:
+            save_current()
 
-                records.append(
-                    current
+
+            # ------------------------------------------------
+            # DATE
+            # ------------------------------------------------
+
+            month = date_match.group(
+                1
+            ).title()
+
+            day = date_match.group(
+                2
+            )
+
+            year = date_match.group(
+                3
+            )
+
+
+            date = (
+                f"{day} "
+                f"{month} "
+                f"{year}"
+            )
+
+
+            # ------------------------------------------------
+            # TEXT AFTER DATE
+            # ------------------------------------------------
+
+            remaining = line[
+                date_match.end():
+            ].strip()
+
+
+            # ------------------------------------------------
+            # REMOVE TRANSACTION TYPE
+            # ------------------------------------------------
+
+            remaining = re.sub(
+
+                re.escape(
+                    transaction_type
+                ),
+
+                "",
+
+                remaining,
+
+                count=1,
+
+                flags=re.IGNORECASE
+
+            ).strip()
+
+
+            # ------------------------------------------------
+            # REMOVE SEPARATORS
+            # ------------------------------------------------
+
+            remaining = re.sub(
+                r"^[\-:|]+",
+                "",
+                remaining
+            ).strip()
+
+
+            # =================================================
+            # MONEY VALUES
+            # =================================================
+
+            original_money_values, money_values = (
+                parse_money_values(
+                    remaining
                 )
+            )
 
-            current = transaction
+
+            amount = ""
+
+            balance = ""
+
+
+            # =================================================
+            # DETERMINE AMOUNT / BALANCE
+            # =================================================
+
+            if len(money_values) >= 2:
+
+                # Last value = balance
+                balance = money_values[-1]
+
+
+                # Previous value = amount
+                amount = money_values[-2]
+
+
+            elif len(money_values) == 1:
+
+                amount = money_values[0]
+
+
+            # =================================================
+            # DESCRIPTION
+            # =================================================
+
+            description = clean_description(
+                remaining
+            )
+
+
+            # =================================================
+            # TRANSACTION ID
+            # =================================================
+
+            transaction_id = extract_transaction_id(
+                remaining
+            )
+
+
+            # =================================================
+            # REMOVE TRANSACTION ID FROM DESCRIPTION
+            # =================================================
+
+            if transaction_id:
+
+                description = description.replace(
+                    transaction_id,
+                    ""
+                ).strip()
+
+
+            # =================================================
+            # CREATE RECORD
+            # =================================================
+
+            current = {
+
+                "Date":
+                    date,
+
+                "Transaction Type":
+                    transaction_type,
+
+                "Description":
+                    description,
+
+                "Amount":
+                    amount,
+
+                "Balance After":
+                    balance,
+
+                "Transaction ID":
+                    transaction_id,
+
+                "Additional Data":
+                    ""
+
+            }
+
+
+            # =================================================
+            # IMPORTANT:
+            # Preserve useful raw transaction data
+            # =================================================
+
+            extra_lines = []
+
 
             continue
 
 
         # ====================================================
-        # TRANSACTION ID
+        # CURRENT TRANSACTION EXISTS
         # ====================================================
 
         if current is not None:
 
-            transaction_ids = (
-                TRANSACTION_ID_PATTERN.findall(
-                    line
-                )
+
+            # =================================================
+            # TRANSACTION ID
+            # =================================================
+
+            transaction_id = extract_transaction_id(
+                line
             )
 
-            if transaction_ids:
+
+            if (
+                not current["Transaction ID"]
+                and transaction_id
+            ):
 
                 current[
                     "Transaction ID"
-                ] = transaction_ids[0]
+                ] = transaction_id
 
                 continue
 
 
-        # ====================================================
-        # DESCRIPTION CONTINUATION
-        # ====================================================
+            # =================================================
+            # EXTRA TRANSACTION DATA
+            # =================================================
 
-        if current is not None:
+            # Don't throw away OCR text.
+            # Save it for Additional Data.
 
-            # Ignore lines containing only numbers
-            if re.fullmatch(
-                r"[\d,.\-\(\) ]+",
-                line
-            ):
-                continue
-
-            # Don't append unrelated header lines
-            if any(
-                header in upper_line
-                for header in ignored_headers
-            ):
-                continue
-
-            # Add continuation text
-            extra_text = clean_description(
+            extra_lines.append(
                 line
             )
-
-            if extra_text:
-
-                if current["Description"]:
-
-                    current["Description"] = (
-                        current["Description"]
-                        + " "
-                        + extra_text
-                    )
-
-                else:
-
-                    current["Description"] = (
-                        extra_text
-                    )
 
 
     # ========================================================
     # SAVE LAST TRANSACTION
     # ========================================================
 
-    if current is not None:
-
-        records.append(
-            current
-        )
+    save_current()
 
 
     # ========================================================
-    # NO TRANSACTIONS
+    # NO RECORDS
     # ========================================================
 
     if not records:
 
-        return pd.DataFrame(
-            columns=[
-                "Date",
-                "Transaction Type",
-                "Description",
-                "Amount",
-                "Balance After",
-                "Transaction ID"
-            ]
-        )
+        return pd.DataFrame()
 
 
     # ========================================================
-    # CREATE DATAFRAME
+    # DATAFRAME
     # ========================================================
 
     df = pd.DataFrame(
@@ -577,64 +625,17 @@ def parse_easypaisa_transactions(text):
 
 
     # ========================================================
-    # FORCE COLUMN ORDER
+    # REMOVE COMPLETELY EMPTY DESCRIPTIONS
     # ========================================================
 
-    columns = [
+    if "Description" in df.columns:
 
-        "Date",
-
-        "Transaction Type",
-
-        "Description",
-
-        "Amount",
-
-        "Balance After",
-
-        "Transaction ID"
-
-    ]
-
-    for column in columns:
-
-        if column not in df.columns:
-
-            df[column] = ""
-
-
-    df = df[
-        columns
-    ]
-
-
-    # ========================================================
-    # CLEAN COLUMNS
-    # ========================================================
-
-    for column in columns:
-
-        df[column] = (
-            df[column]
-            .fillna("")
+        df = df[
+            df["Description"]
             .astype(str)
             .str.strip()
-        )
-
-
-    # ========================================================
-    # REMOVE COMPLETELY EMPTY ROWS
-    # ========================================================
-
-    df = df[
-        ~(
-            (df["Date"] == "")
-            &
-            (df["Description"] == "")
-            &
-            (df["Amount"] == "")
-        )
-    ]
+            .ne("")
+        ]
 
 
     # ========================================================
@@ -650,27 +651,27 @@ def parse_easypaisa_transactions(text):
 
 
 # ============================================================
-# MAIN EXTRACTION FUNCTION
+# MAIN EXTRACTION
 # ============================================================
 
-def extract_transactions(
-    uploaded_file
-):
+def extract_transactions(uploaded_file):
 
-    # OCR
     text = pdf_to_text(
         uploaded_file
     )
+
 
     if not text.strip():
 
         return pd.DataFrame()
 
 
-    # Parse transactions
     df = parse_easypaisa_transactions(
         text
     )
 
 
     return df
+
+
+   
